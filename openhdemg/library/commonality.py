@@ -436,7 +436,8 @@ def z_score_coherence(coherence_results):
 
         step_samples = window_samples - int(round(fsamp * overlap_seconds))
 
-        K = int(np.floor(cst_duration_samples / window_samples))
+        # Number of (overlapping) segments averaged by the Welch method
+        K = (cst_duration_samples - window_samples) // step_samples + 1
 
         # Effective number of independent segments
         # following the overlap correction logic.
