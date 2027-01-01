@@ -102,6 +102,13 @@ This module contains functions to produce and analyse MUs anction potentials (MU
 
 <br/>
 
+::: openhdemg.library.muap.estimate_cv_via_mle_windowed
+    options:
+        show_root_full_path: False
+        show_root_heading: True
+
+<br/>
+
 ::: openhdemg.library.muap.run_mle_mucv_gui
     options:
         show_root_full_path: False
