@@ -2425,6 +2425,184 @@ def estimate_cv_via_mle(emgfile, signal):
     return cv
 
 
+def estimate_cv_via_mle_windowed(
+    emgfile,
+    signal,
+    window_duration_seconds=1,
+    overlap_seconds=0.5,
+):
+    """
+    Estimate conduction velocity via MLE over consecutive time windows.
+
+    This function extends estimate_cv_via_mle to consecutive or overlapping
+    time windows. It can be used for the estimation of conduction velocity
+    for 2 or more signals. These can be either MUAPs or global EMG signals,
+    for example the double differential, single differential or sorted
+    (monopolar, if already recorded in differential mode) representation of
+    consecutive channels of the same electrode column.
+
+    Channel inspection and selection are left to the user: the channels
+    must be consecutive electrodes aligned along the direction of the
+    muscle fibres, selected so that action potentials propagate
+    consistently across them (avoiding the innervation zone and tendon
+    regions). This function does not calculate the cross-correlation
+    coefficient (XCC) and does not provide a graphical interface.
+
+    Parameters
+    ----------
+    emgfile : dict
+        The dictionary containing the emgfile from which "signal" has been
+        extracted. This is used to know IED and FSAMP.
+    signal : pd.DataFrame
+        A dataframe containing the signals on which to estimate CV. The
+        signals should be organised in columns, ordered along the direction
+        of propagation of the action potentials. At least two channels are
+        required and the signals must not contain NaN or infinite values.
+    window_duration_seconds : float, default 1
+        Duration of each estimation window in seconds. Only complete
+        windows are analysed; a trailing partial window is discarded.
+        It must correspond to more samples than the maximum delay searched
+        by the estimator, ``ceil(IED / 1000 * FSAMP)`` samples (the delay
+        at the minimum CV of 1 m/s); shorter windows raise ``ValueError``.
+    overlap_seconds : float, default 0.5
+        Overlap between consecutive windows in seconds. Considering a
+        window_duration_seconds of 1 second, an overlap of 0.5 seconds
+        means a 50% overlap. It must be smaller than
+        window_duration_seconds.
+
+    Returns
+    -------
+    cv : pd.DataFrame
+        A dataframe with one row per window and the following columns:
+
+        - ``Start_Sample``: first sample of the window (inclusive).
+        - ``End_Sample``: last sample of the window (exclusive, following
+          Python indexing).
+        - ``Start_Seconds``: start of the window in seconds.
+        - ``End_Seconds``: end of the window in seconds.
+        - ``CV``: estimated conduction velocity (m/s).
+
+    See also
+    --------
+    - estimate_cv_via_mle : Estimate signal conduction velocity via
+      maximum likelihood estimation.
+    - diff : Calculate single differential of RAW_SIGNAL on matrix rows.
+    - double_diff : Calculate double differential of RAW_SIGNAL on matrix
+      rows.
+    - run_mle_mucv_gui : Graphical user interface for the estimation of MU
+      conduction velocity via Maximum Likelihood Estimation.
+
+    Examples
+    --------
+    Estimate CV over 1-second windows with 0.5 seconds of overlap, using
+    channels 2 to 5 of the second column ("col2") of the double
+    differential derivation.
+
+    >>> import openhdemg.library as emg
+    >>> emgfile = emg.askopenfile(filesource="OTB", otb_ext_factor=8)
+    >>> emgfile = emg.filter_rawemg(emgfile)
+    >>> sorted_rawemg = emg.sort_rawemg(
+    ...     emgfile=emgfile,
+    ...     code="GR08MM1305",
+    ...     orientation=180,
+    ...     dividebycolumn=True,
+    ... )
+    >>> dd = emg.double_diff(sorted_rawemg=sorted_rawemg)
+    >>> signal = dd["col2"].iloc[:, 2:6]
+    >>> cv = emg.estimate_cv_via_mle_windowed(
+    ...     emgfile=emgfile,
+    ...     signal=signal,
+    ...     window_duration_seconds=1,
+    ...     overlap_seconds=0.5,
+    ... )
+    >>> print(cv)
+       Start_Sample  End_Sample  Start_Seconds  End_Seconds    CV
+    0             0        2048            0.0          1.0  4.12
+    1          1024        3072            0.5          1.5  4.08
+    """
+
+    if not isinstance(signal, pd.DataFrame):
+        raise TypeError(
+            "signal must be a pd.DataFrame with the channels organised in "
+            f"columns. {type(signal)} was passed instead."
+        )
+    if signal.shape[1] < 2:
+        raise ValueError(
+            "signal must contain at least two channels to estimate CV. "
+            f"{signal.shape[1]} channel(s) were passed instead."
+        )
+    if signal.shape[0] < 2:
+        raise ValueError("signal must contain at least two samples.")
+    if not np.isfinite(signal.to_numpy(dtype=float)).all():
+        raise ValueError(
+            "signal must not contain NaN or infinite values. Exclude the "
+            "channels that are not available (e.g. missing electrodes) "
+            "before estimating CV."
+        )
+    if window_duration_seconds <= 0:
+        raise ValueError("window_duration_seconds must be a positive number.")
+    if overlap_seconds < 0:
+        raise ValueError("overlap_seconds must be >= 0.")
+    if overlap_seconds >= window_duration_seconds:
+        raise ValueError(
+            "overlap_seconds must be smaller than the "
+            "window_duration_seconds."
+        )
+
+    fsamp = emgfile["FSAMP"]
+    n_samples = signal.shape[0]
+    window_samples = int(round(fsamp * window_duration_seconds))
+    overlap_samples = int(round(fsamp * overlap_seconds))
+
+    # find_mle_teta() searches delays up to the one corresponding to the
+    # minimum CV of 1 m/s, i.e. ceil(IED / 1000 * FSAMP) samples. A window
+    # must be longer than that maximum delay, otherwise the estimator's
+    # slices have mismatched lengths and fail with a broadcasting error.
+    max_delay_samples = int(np.ceil(emgfile["IED"] / 1000 * fsamp))
+    if window_samples <= max_delay_samples:
+        raise ValueError(
+            "window_duration_seconds is too short: it corresponds to "
+            f"{window_samples} sample(s) at FSAMP={fsamp} Hz, but the "
+            "estimator searches delays up to "
+            f"{max_delay_samples} sample(s) for IED={emgfile['IED']} mm. "
+            "Increase window_duration_seconds to more than "
+            f"{max_delay_samples / fsamp} seconds."
+        )
+    if window_samples > n_samples:
+        raise ValueError(
+            "window_duration_seconds is longer than the signal: "
+            f"{window_samples} samples requested for a signal of "
+            f"{n_samples} samples. Reduce window_duration_seconds."
+        )
+    if overlap_samples >= window_samples:
+        raise ValueError(
+            "overlap_seconds must be smaller than the "
+            "window_duration_seconds."
+        )
+
+    step_samples = window_samples - overlap_samples
+
+    rows = []
+    # Only complete windows are analysed: range stops at the last start
+    # whose window fits entirely in the signal, so a trailing partial
+    # window is discarded.
+    for start in range(0, n_samples - window_samples + 1, step_samples):
+        end = start + window_samples
+        window = signal.iloc[start:end]
+
+        cv = estimate_cv_via_mle(emgfile=emgfile, signal=window)
+
+        rows.append({
+            "Start_Sample": start,
+            "End_Sample": end,
+            "Start_Seconds": start / fsamp,
+            "End_Seconds": end / fsamp,
+            "CV": cv,
+        })
+
+    return pd.DataFrame(rows)
+
+
 class MUcv_gui():
     """
     The class MUcv_gui has been deprecated. Please use the function
