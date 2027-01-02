@@ -2461,6 +2461,9 @@ def estimate_cv_via_mle_windowed(
     window_duration_seconds : float, default 1
         Duration of each estimation window in seconds. Only complete
         windows are analysed; a trailing partial window is discarded.
+        It must correspond to more samples than the maximum delay searched
+        by the estimator, ``ceil(IED / 1000 * FSAMP)`` samples (the delay
+        at the minimum CV of 1 m/s); shorter windows raise ``ValueError``.
     overlap_seconds : float, default 0.5
         Overlap between consecutive windows in seconds. Considering a
         window_duration_seconds of 1 second, an overlap of 0.5 seconds
@@ -2551,10 +2554,19 @@ def estimate_cv_via_mle_windowed(
     window_samples = int(round(fsamp * window_duration_seconds))
     overlap_samples = int(round(fsamp * overlap_seconds))
 
-    if window_samples < 2:
+    # find_mle_teta() searches delays up to the one corresponding to the
+    # minimum CV of 1 m/s, i.e. ceil(IED / 1000 * FSAMP) samples. A window
+    # must be longer than that maximum delay, otherwise the estimator's
+    # slices have mismatched lengths and fail with a broadcasting error.
+    max_delay_samples = int(np.ceil(emgfile["IED"] / 1000 * fsamp))
+    if window_samples <= max_delay_samples:
         raise ValueError(
             "window_duration_seconds is too short: it corresponds to "
-            f"{window_samples} sample(s) at FSAMP={fsamp} Hz."
+            f"{window_samples} sample(s) at FSAMP={fsamp} Hz, but the "
+            "estimator searches delays up to "
+            f"{max_delay_samples} sample(s) for IED={emgfile['IED']} mm. "
+            "Increase window_duration_seconds to more than "
+            f"{max_delay_samples / fsamp} seconds."
         )
     if window_samples > n_samples:
         raise ValueError(
